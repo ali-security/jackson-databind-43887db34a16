@@ -6,6 +6,7 @@ import java.util.regex.Pattern;
 import tools.jackson.databind.DatabindContext;
 import tools.jackson.databind.DeserializationContext;
 import tools.jackson.databind.JavaType;
+import tools.jackson.databind.util.ClassUtil;
 
 /**
  * Standard {@link BasicPolymorphicTypeValidator} implementation that users may want
@@ -86,6 +87,12 @@ public class BasicPolymorphicTypeValidator
          * Collected Class-based matchers for sub types to allow.
          */
         protected List<TypeMatcher> _subTypeClassMatchers;
+
+        /**
+         * Array types passed to {@link #allowIfSubType(Class)}, approval of which
+         * covers their element types (see {@link PolymorphicTypeValidator#isArrayTypeAllowedExplicitly}).
+         */
+        protected Set<Class<?>> _explicitArrayTypes;
 
         protected Builder() { }
 
@@ -204,6 +211,12 @@ public class BasicPolymorphicTypeValidator
          * would be allowed.
          */
         public Builder allowIfSubType(final Class<?> subTypeBase) {
+            if (subTypeBase.isArray()) {
+                if (_explicitArrayTypes == null) {
+                    _explicitArrayTypes = new HashSet<>();
+                }
+                _explicitArrayTypes.add(subTypeBase);
+            }
             return _appendSubClassMatcher(new TypeMatcher() {
                 @Override
                 public boolean match(DatabindContext ctxt, Class<?> clazz) {
@@ -281,6 +294,16 @@ public class BasicPolymorphicTypeValidator
          * NOTE: not used with other Java collection types ({@link java.util.List}s,
          *    {@link java.util.Collection}s), mostly since use of generic types as polymorphic
          *    values is not (well) supported.
+         *<p>
+         * NOTE ([CVE-2026-110879]): approval of an array type by this matcher does not
+         * extend to its element type: element types of array type ids are validated
+         * separately (by {@link tools.jackson.databind.DatabindContext}), like other
+         * type ids (abstract and interface element types included, as they may still be
+         * deserializable without type ids of their own, via
+         * {@code @JsonDeserialize(as=...)}, factory methods or {@code defaultImpl}),
+         * unless the array type was passed as such to {@link #allowIfSubType(Class)}
+         * ({@code allowIfSubType(Bar[].class)} covers {@code Bar}; a name-based rule
+         * does not).
          */
         public Builder allowIfSubTypeIsArray() {
             return _appendSubClassMatcher(new TypeMatcher() {
@@ -323,7 +346,9 @@ public class BasicPolymorphicTypeValidator
             return new BasicPolymorphicTypeValidator(_invalidBaseTypes,
                     (_baseTypeMatchers == null) ? null : _baseTypeMatchers.toArray(new TypeMatcher[0]),
                     (_subTypeNameMatchers == null) ? null : _subTypeNameMatchers.toArray(new NameMatcher[0]),
-                    (_subTypeClassMatchers == null) ? null : _subTypeClassMatchers.toArray(new TypeMatcher[0])
+                    (_subTypeClassMatchers == null) ? null : _subTypeClassMatchers.toArray(new TypeMatcher[0]),
+                    // (copied: the builder may go on being used)
+                    (_explicitArrayTypes == null) ? null : new HashSet<>(_explicitArrayTypes)
             );
         }
 
@@ -383,13 +408,82 @@ public class BasicPolymorphicTypeValidator
      */
     protected final TypeMatcher[] _subClassMatchers;
 
+    /**
+     * Array types approval of which covers their element types, see
+     * {@link #isArrayTypeAllowedExplicitly}; {@code null} if none.
+     */
+    protected final Set<Class<?>> _explicitArrayTypes;
+
+    /**
+     * Those of {@link #_explicitArrayTypes} whose element type is not
+     * {@code Object}, {@code Serializable} or {@code Cloneable}; {@code null} if none.
+     */
+    private final List<Class<?>> _explicitArrayTypesToMatch;
+
     protected BasicPolymorphicTypeValidator(Set<Class<?>> invalidBaseTypes,
             TypeMatcher[] baseTypeMatchers,
             NameMatcher[] subTypeNameMatchers, TypeMatcher[] subClassMatchers) {
+        this(invalidBaseTypes, baseTypeMatchers, subTypeNameMatchers, subClassMatchers,
+                null);
+    }
+
+    protected BasicPolymorphicTypeValidator(Set<Class<?>> invalidBaseTypes,
+            TypeMatcher[] baseTypeMatchers,
+            NameMatcher[] subTypeNameMatchers, TypeMatcher[] subClassMatchers,
+            Set<Class<?>> explicitArrayTypes) {
         _invalidBaseTypes = invalidBaseTypes;
         _baseTypeMatchers = baseTypeMatchers;
         _subTypeNameMatchers = subTypeNameMatchers;
         _subClassMatchers = subClassMatchers;
+        _explicitArrayTypes = explicitArrayTypes;
+        _explicitArrayTypesToMatch = _explicitArrayTypesToMatch(explicitArrayTypes);
+    }
+
+    private static List<Class<?>> _explicitArrayTypesToMatch(Set<Class<?>> arrayTypes)
+    {
+        if (arrayTypes == null) {
+            return null;
+        }
+        List<Class<?>> result = new ArrayList<>();
+        for (Class<?> arrayType : arrayTypes) {
+            Class<?> element = arrayType;
+            while (element.isArray()) {
+                element = element.getComponentType();
+            }
+            if (!ClassUtil.isArraySuperType(element)) {
+                result.add(arrayType);
+            }
+        }
+        return result.isEmpty() ? null : result;
+    }
+
+    /**
+     * An array type counts as allowed explicitly if it was passed as such to
+     * {@link Builder#allowIfSubType(Class)}, or if an array type of the same depth
+     * with a supertype of its element type was ({@code allowIfSubType(Bar[].class)}
+     * covers {@code SubBar[]}; but {@code Object[]}, {@code Serializable[]} and
+     * {@code Cloneable[]} only cover themselves). Name-based rules do not count:
+     * they cannot be told apart from ones matching all arrays of some package or depth.
+     */
+    @Override
+    public boolean isArrayTypeAllowedExplicitly(DatabindContext ctxt, JavaType baseType,
+            JavaType arrayType) {
+        final Class<?> raw = arrayType.getRawClass();
+        // The array class named by the rule itself always counts, `Serializable[]`
+        // included: its elements are of an abstract type and get type ids of their own
+        if ((_explicitArrayTypes != null) && _explicitArrayTypes.contains(raw)) {
+            return true;
+        }
+        if (_explicitArrayTypesToMatch != null) {
+            // No array is an instance of their element types, so `Bar[][]` is only
+            // assignable from 2-dimensional arrays of `Bar` and its subtypes
+            for (Class<?> allowed : _explicitArrayTypesToMatch) {
+                if (allowed.isAssignableFrom(raw)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     public static Builder builder() {
