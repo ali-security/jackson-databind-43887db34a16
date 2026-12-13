@@ -171,15 +171,15 @@ public class JDKStringLikeTypeDeserTest
     public void testInetSocketAddress() throws IOException
     {
         InetSocketAddress address = MAPPER.readValue(q("127.0.0.1"), InetSocketAddress.class);
-        assertEquals("127.0.0.1", address.getAddress().getHostAddress());
+        assertEquals("127.0.0.1", address.getHostName());
 
         InetSocketAddress ip6 = MAPPER.readValue(
                 q("2001:db8:85a3:8d3:1319:8a2e:370:7348"), InetSocketAddress.class);
-        assertEquals("2001:db8:85a3:8d3:1319:8a2e:370:7348", ip6.getAddress().getHostAddress());
+        assertEquals("2001:db8:85a3:8d3:1319:8a2e:370:7348", ip6.getHostName());
 
         InetSocketAddress ip6port = MAPPER.readValue(
                 q("[2001:db8:85a3:8d3:1319:8a2e:370:7348]:443"), InetSocketAddress.class);
-        assertEquals("2001:db8:85a3:8d3:1319:8a2e:370:7348", ip6port.getAddress().getHostAddress());
+        assertEquals("[2001:db8:85a3:8d3:1319:8a2e:370:7348]", ip6port.getHostName());
         assertEquals(443, ip6port.getPort());
 
         // should we try resolving host names? That requires connectivity...
@@ -191,6 +191,28 @@ public class JDKStringLikeTypeDeserTest
         address = MAPPER.readValue(q(HOST_AND_PORT), InetSocketAddress.class);
         assertEquals(HOST, address.getHostName());
         assertEquals(80, address.getPort());
+    }
+
+    // [databind#5951]: deserializing must not trigger name resolution (DNS lookup);
+    //   "localhost" and IP literals would be resolved eagerly by
+    //   `new InetSocketAddress(host, port)`, so they must come back unresolved
+    @Test
+    public void testInetSocketAddressNoNameResolution() throws IOException
+    {
+        final String[] inputs = new String[] {
+                "localhost", "localhost:8080",
+                "127.0.0.1", "127.0.0.1:8080",
+                "[::1]:443", "::1"
+        };
+        for (String input : inputs) {
+            InetSocketAddress address = MAPPER.readValue(q(input), InetSocketAddress.class);
+            assertTrue(address.isUnresolved(), "Should not resolve '"+input+"'");
+            assertNull(address.getAddress(), "Should not resolve '"+input+"'");
+        }
+
+        InetSocketAddress address = MAPPER.readValue(q("localhost:8080"), InetSocketAddress.class);
+        assertEquals("localhost", address.getHostString());
+        assertEquals(8080, address.getPort());
     }
 
     @Test
