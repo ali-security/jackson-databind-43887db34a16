@@ -93,7 +93,13 @@ public class UnwrappedPropertyHandler
     public Object processUnwrapped(JsonParser originalParser, DeserializationContext ctxt,
             Object bean, TokenBuffer buffered)
     {
+        // [databind#6060]: honor active @JsonView -- skip Field/Setter properties not
+        // visible in the active view rather than populating them from buffered input.
+        final Class<?> activeView = ctxt.getActiveView();
         for (SettableBeanProperty prop : _properties) {
+            if ((activeView != null) && !prop.visibleInView(activeView)) {
+                continue;
+            }
             JsonParser p = buffered.asParserOnFirstToken(ctxt);
             prop.deserializeAndSet(p, ctxt, bean);
         }
